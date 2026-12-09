@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { useWallet } from "@/hooks/use-wallet";
 import { usePoolAddresses } from "@/hooks/use-pool-addresses";
+import { useStakingIndexStatus } from "@/hooks/use-staking-index-status";
 import { useContractVersion } from "@/hooks/use-contract-version";
 import { useStakingPeriods } from "@/hooks/use-staking-periods";
 import { useEpochStatus } from "@/hooks/use-epoch-status";
@@ -94,29 +95,32 @@ export const PoolsPage = () => {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<PoolSort>("staked");
   const requestApi = useNetworkRequest();
-  const fallback = usePoolAddresses();
-  const { data, error, isLoading } = useSWR<PoolAddressesResponse>(apiEndpoint.poolMarket(sort), (url) => swrFetcher(requestApi, url), resilientSWRConfig);
+  const indexing = useStakingIndexStatus();
+  const fallback = usePoolAddresses({ enabled: indexing.ready });
+  const { data, error, isLoading } = useSWR<PoolAddressesResponse>(indexing.ready ? apiEndpoint.poolMarket(sort) : null, (url) => swrFetcher(requestApi, url), resilientSWRConfig);
   const pools = useMemo(() => sortPools((data?.pools ?? fallback.pools) as PoolData[], sort).filter((pool) => `${pool.poolAddress} ${pool.name ?? ""} ${pool.subtitle ?? ""}`.toLowerCase().includes(query.toLowerCase())), [data?.pools, fallback.pools, query, sort]);
   return <Page kind="pools" eyebrow="Open market" title="Choose a pool with evidence." description="Compare pool figures from the staking indexer. APY is reported by the service and can change with share price. It is not a promise of returns.">
     <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <label className="relative block w-full sm:max-w-sm"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input aria-label="Search pools" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by name or address" className="h-11 pl-9" /></label>
       <label className="flex items-center gap-2 text-sm text-muted-foreground"><Filter className="h-4 w-4" aria-hidden="true" /><span>Sort by</span><select aria-label="Sort pools" value={sort} onChange={(event) => setSort(event.target.value as PoolSort)} className="h-11 rounded-md border border-input bg-input px-3 text-foreground"><option value="staked">Total staked</option><option value="apy">APY</option><option value="stakers">Stakers</option></select></label>
     </div>
-    <div className="glass-card overflow-hidden">
+    {indexing.ready ? <div className="glass-card overflow-hidden">
       <div className="hidden grid-cols-[minmax(11rem,1.8fr)_repeat(3,minmax(5rem,1fr))_auto] gap-4 border-b border-border/70 px-5 py-3 text-xs uppercase tracking-[.16em] text-muted-foreground sm:grid"><span>Pool</span><span>APY</span><span>Assets</span><span>Community</span><span /></div>
       {isLoading && !data && fallback.loading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading pool figures…</div> : error && pools.length === 0 ? <div className="p-10 text-center"><p className="font-medium text-warning">Pool service unavailable.</p><p className="mt-2 text-sm text-muted-foreground">The local indexer did not return pool metadata. Retry when the service is healthy.</p></div> : pools.length ? pools.map((pool) => <PoolRow key={pool.poolAddress} pool={pool} />) : <div className="p-10 text-center"><p className="font-medium">No pools match that search.</p><p className="mt-2 text-sm text-muted-foreground">The indexer returned no matching pool metadata.</p></div>}
       {error && pools.length > 0 && <p className="border-t border-warning/20 bg-warning/5 px-5 py-3 text-xs text-warning">Pool service unavailable; showing the last indexed response where available.</p>}
-    </div>
+    </div> : <p role="status" className="glass-card p-10 text-center text-sm text-muted-foreground">{indexing.message}</p>}
   </Page>;
 };
 
 export const PoolDetailPage = () => {
   const { address = "" } = useParams();
-  const fallback = usePoolAddresses();
+  const indexing = useStakingIndexStatus();
+  const fallback = usePoolAddresses({ enabled: indexing.ready });
   const pool = fallback.pools.find((item) => item.poolAddress.toLowerCase() === address.toLowerCase());
   const requestApi = useNetworkRequest();
-  const { data: figures } = useSWR(address ? apiEndpoint.poolFigures(address) : null, (url) => swrFetcher(requestApi, url), resilientSWRConfig);
+  const { data: figures } = useSWR(address && indexing.ready ? apiEndpoint.poolFigures(address) : null, (url) => swrFetcher(requestApi, url), resilientSWRConfig);
   const { formatted: stakingPeriods } = useStakingPeriods();
+  if (!indexing.ready) return <Page kind="pools" eyebrow="Pool details" title="Pool figures unavailable" description="Review pool figures when the index is ready."><p role="status" className="glass-card p-8 text-sm text-muted-foreground">{indexing.message}</p></Page>;
   if (!pool && fallback.loading) return <Page kind="pools" eyebrow="Pool details" title="Loading pool…" description="Reading the latest indexed figures for this address."><div className="glass-card p-8 text-sm text-muted-foreground">Loading…</div></Page>;
   if (!pool) return <Page kind="pools" eyebrow="Pool details" title="Pool not indexed" description="This address is not currently present in the public pool index."><EmptyState title="No verified pool figures" copy="Check the address and try again. A pool appears here after the indexer observes a mining pool and its terms are registered." action={<Button asChild variant="outline-glow"><Link to="/pools">Back to pools</Link></Button>} /></Page>;
   const apy = Number(figures?.apy?.yearlyApy ?? pool.apy?.yearlyApy ?? 0);
@@ -247,6 +251,7 @@ export const CredentialsPage = () => {
 export const LegacyPage = () => {
   const { address, isConnected } = useWallet();
   const requestApi = useNetworkRequest();
+  const { legacyHistoryIncomplete } = useStakingIndexStatus();
   // Wallet pool discovery works with both the original API and the DAO indexer.
   const { data, error: discoveryError, mutate } = useSWR(address ? apiEndpoint.totalStaked(address) : null, (url) => swrFetcher(requestApi, url), resilientSWRConfig);
   const legacyStaking = useStakingContract({ version: "v1" });
@@ -286,7 +291,7 @@ export const LegacyPage = () => {
       <TransactionStatusNotice transaction={legacyStaking.transactionStatus} />
       {actionError && <p role="alert" className="rounded-xl border border-warning/30 p-4 text-sm text-warning">{actionError}</p>}
       <section className="border-l-2 border-primary/50 pl-5"><h2 className="font-semibold">Two steps to withdraw</h2><p className="mt-2 text-sm leading-7 text-muted-foreground">1. Choose an amount to unstake. 2. Return here to claim after the release date. {periods.error || periods.isLoading ? "Waiting periods are loading from the contract." : `This network uses ${periods.formatted.unbondingPlain} unbonding, rounded to an epoch boundary.`} Initial bonding and any other pending exits must also finish.</p>{bonding.bondingEndsAt > (now ?? 0) && <p className="mt-2 text-sm text-primary">Initial bonding ends {formatUtcDateTime(bonding.bondingEndsAt * 1000)}.</p>}</section>
-      {(discoveryError || knownPools.error || knownPools.hasMore) && <p role="status" className="text-sm leading-6 text-warning">Pool discovery is incomplete. You can still enter a pool address below to read its position directly from the contract.</p>}
+      {(legacyHistoryIncomplete || discoveryError || knownPools.error || knownPools.hasMore) && <p role="status" className="text-sm leading-6 text-warning">{legacyHistoryIncomplete ? "Legacy event history is incomplete." : "Pool discovery is incomplete."} Enter a known pool address below to read its position directly from the contract.</p>}
       <LegacyPositionList positions={positions.positions.filter(position => position.shares > 0n)} isLoading={positions.isLoading || knownPools.loading} error={positions.error} isPending={legacyStaking.isPending} unstakingPool={unstakingPool} onUnstake={(pool, amount) => void unstakeLegacy(pool, amount)} />
       <section className="glass-card overflow-hidden"><div className="border-b border-border px-5 py-4"><h2 className="font-semibold">Waiting to withdraw</h2><p className="mt-1 text-xs text-muted-foreground">A claim settles all your matured withdrawal requests, including principal and rewards.</p></div>{requests.error ? <p role="status" className="p-5 text-sm text-warning">Withdrawal requests are unavailable. Claim is disabled until the contract read succeeds.</p> : requests.isLoading ? <p className="p-5 text-sm text-muted-foreground">Reading withdrawal requests…</p> : requests.unbondingRequests.filter(request => !request.isClaimed).length ? requests.unbondingRequests.filter(request => !request.isClaimed).map((request, index) => <div key={`${request.pool}-${index}`} className="grid gap-4 border-b border-border px-5 py-5 sm:grid-cols-[1.4fr_1fr_auto] sm:items-center"><div><p className="font-mono text-base text-primary">{formatNumber(formatEther(request.amount), 6)} BDAG</p><p className="mt-1 break-all font-mono text-xs text-muted-foreground">{request.pool}</p></div><div className="text-sm"><p>{formatUtcDateTime(Number(request.releaseTime) * 1000)}</p><p className="mt-1 text-muted-foreground">{claimBlocked ? "Waiting for release conditions" : "Ready to claim"}</p></div><Button variant="outline" disabled={claimBlocked || legacyStaking.isPending || claimingPool !== null} onClick={() => void claimLegacy(request.pool)}>{claimingPool === request.pool ? "Claiming…" : "Claim BDAG"}</Button></div>) : <p className="p-5 text-sm text-muted-foreground">No pending withdrawals on this network.</p>}</section>
       <details className="glass-card p-5"><summary className="cursor-pointer text-sm font-medium">Missing a pool? Enter its address</summary><label className="mt-4 block space-y-2 text-sm"><span>Pool address</span><Input aria-label="Historical pool address" value={manualPool} onChange={event => setManualPool(event.target.value)} placeholder="0x…" /></label></details>

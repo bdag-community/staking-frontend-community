@@ -5,6 +5,7 @@ import { useRewardSplit } from "@/hooks/use-reward-split";
 import { Button } from "@/components/ui/button";
 import { useGlobalStats } from "@/hooks/use-global-stats";
 import { usePoolAddresses } from "@/hooks/use-pool-addresses";
+import { useStakingIndexStatus } from "@/hooks/use-staking-index-status";
 import { useStakingPeriods } from "@/hooks/use-staking-periods";
 import { useEpochStatus } from "@/hooks/use-epoch-status";
 import { formatDurationHyphenated } from "@/utils/duration";
@@ -15,8 +16,9 @@ import { StakingHeroBackdrop } from "@/components/home/StakingHeroBackdrop";
 import { StakingHeroHeadline } from "@/components/home/StakingHeroHeadline";
 
 export default function HomePage() {
-  const { globalStats, error: statsError, isLoading } = useGlobalStats();
-  const directory = usePoolAddresses({ includeInactive: true });
+  const indexing = useStakingIndexStatus();
+  const { globalStats, error: statsError, isLoading } = useGlobalStats({ enabled: indexing.ready });
+  const directory = usePoolAddresses({ includeInactive: true, enabled: indexing.ready });
   const periods = useStakingPeriods();
   const votingClock = useEpochStatus();
   const votingTimingReady = !votingClock.loading && !votingClock.error && Number.isSafeInteger(votingClock.epochDuration) && votingClock.epochDuration > 0;
@@ -28,9 +30,9 @@ export default function HomePage() {
     ENV.CHAIN.STAKING_V1_ADDRESS.toLowerCase() !== ENV.CHAIN.STAKING_V2_ADDRESS.toLowerCase(),
   );
   const split = useRewardSplit();
-  const directoryReady = !directory.loading && !directory.error && !directory.hasMore;
+  const directoryReady = indexing.ready && !directory.loading && !directory.error && !directory.hasMore;
   const total = directoryReady ? totalPoolPrincipal(directory.pools) : null;
-  const statsReady = !isLoading && !statsError && globalStats &&
+  const statsReady = indexing.ready && !isLoading && !statsError && globalStats &&
     Number.isFinite(globalStats.avgApy) && globalStats.avgApy >= 0 &&
     Number.isInteger(globalStats.activePoolsCount) && globalStats.activePoolsCount >= 0 &&
     Number.isInteger(globalStats.totalPoolsCount) && globalStats.totalPoolsCount >= globalStats.activePoolsCount;
@@ -75,7 +77,7 @@ export default function HomePage() {
         <div className="stat-card"><p className="data-label">Total staked · all pools</p><p className="mt-3 font-mono text-3xl text-primary">{total === null ? "Unavailable" : formatNumber(total, 2)} {total !== null && <span className="text-sm text-muted-foreground">BDAG</span>}</p><p className="mt-3 text-sm text-muted-foreground">Principal across active and inactive pools.</p></div>
         <div className="stat-card"><p className="data-label">Active pools</p><p className="mt-3 font-mono text-3xl">{statsReady ? globalStats.activePoolsCount : "Unavailable"}{statsReady && <span className="text-sm text-muted-foreground"> / {globalStats.totalPoolsCount} total</span>}</p><p className="mt-3 text-sm text-muted-foreground">Compare pools before choosing where to stake.</p></div>
         <div className="stat-card"><p className="data-label">Average estimated APY</p><p className="mt-3 font-mono text-3xl">{statsReady ? `${formatNumber(globalStats.avgApy, 2)}%` : "Unavailable"}</p><p className="mt-3 text-sm text-muted-foreground">Weighted by stake in active pools. Variable, not guaranteed.</p></div>
-      </div>{(statsError || (!isLoading && !statsReady) || directory.error || directory.hasMore || (directoryReady && total === null)) && <p role="status" className="mt-4 text-sm text-warning">Some network figures are unavailable or still loading. An unavailable value is not zero.</p>}
+      </div>{indexing.message ? <p role="status" className="mt-4 text-sm text-warning">{indexing.message}</p> : (statsError || (!isLoading && !statsReady) || directory.error || directory.hasMore || (directoryReady && total === null)) && <p role="status" className="mt-4 text-sm text-warning">Some network figures are unavailable or still loading. An unavailable value is not zero.</p>}
       {ENV.IS_TESTNET && <p className="mt-4 text-sm leading-6 text-muted-foreground">This is a private test network. Its accelerated rewards and timing do not predict mainnet returns. Balances on another devnet are separate.</p>}
     </section>
 

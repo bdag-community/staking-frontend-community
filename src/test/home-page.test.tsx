@@ -16,7 +16,9 @@ const testEnv = vi.hoisted(() => ({
   },
 }));
 const state = vi.hoisted(() => ({ directory: { pools: [{ totalStaked: "20" }, { totalStaked: "5" }], loading: false, error: null as string | null, hasMore: false }, stats: { globalStats: { activePoolsCount: 1, totalPoolsCount: 2, avgApy: 12 }, error: null as string | null, isLoading: false } }));
+const indexing = vi.hoisted(() => ({ ready: true, message: null as string | null }));
 vi.mock("@/config/env", () => ({ ENV: testEnv }));
+vi.mock("@/hooks/use-staking-index-status", () => ({ useStakingIndexStatus: () => indexing }));
 vi.mock("@/hooks/use-reward-split", () => ({ useRewardSplit: () => ({ data: { miners: 70, stakers: 30 }, error: null }) }));
 vi.mock("@/hooks/use-epoch-status", () => ({ useEpochStatus: () => ({ epochDuration: 60000, loading: false, error: null }) }));
 vi.mock("@/hooks/use-pool-addresses", () => ({ usePoolAddresses: () => state.directory }));
@@ -94,6 +96,26 @@ describe("staking home", () => {
       expect(screen.getByText("BlockDAG Mainnet · chain 1404")).toBeInTheDocument();
     } finally {
       Object.assign(testEnv, original);
+    }
+  });
+  it("holds back indexed Mainnet totals and APY while the index catches up", () => {
+    const original = { ...testEnv };
+    Object.assign(testEnv, { IS_TESTNET: false, CHAIN: { ...testEnv.CHAIN, ID: "1404" } });
+    indexing.ready = false;
+    indexing.message = "Mainnet pool indexing is catching up.";
+    try {
+      const { rerender } = render(<MemoryRouter><HomePage /></MemoryRouter>);
+      expect(screen.getByRole("status")).toHaveTextContent(indexing.message);
+      expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+      expect(screen.queryByText("12%")).not.toBeInTheDocument();
+      indexing.ready = true;
+      indexing.message = null;
+      rerender(<MemoryRouter><HomePage /></MemoryRouter>);
+      expect(screen.getByText("12%")).toBeInTheDocument();
+    } finally {
+      Object.assign(testEnv, original);
+      indexing.ready = true;
+      indexing.message = null;
     }
   });
 });

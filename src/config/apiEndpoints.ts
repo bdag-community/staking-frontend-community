@@ -21,6 +21,7 @@ export const apiEndpoint = {
   credentials: (wallet: string) => `/credentials/${wallet}`,
   legacy: (wallet: string) => `/staker/${wallet}/legacy`,
   epochStatus: "/epoch/status",
+  indexingStatus: "/indexing/status",
   globalStats: "/global-stats",
   visibilitySummary: "/visibility/summary",
   visibilityAttempts: "/visibility/attempts",
