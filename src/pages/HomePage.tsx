@@ -5,6 +5,7 @@ import { useRewardSplit } from "@/hooks/use-reward-split";
 import { Button } from "@/components/ui/button";
 import { useGlobalStats } from "@/hooks/use-global-stats";
 import { usePoolAddresses } from "@/hooks/use-pool-addresses";
+import { useStakingIndexStatus } from "@/hooks/use-staking-index-status";
 import { useStakingPeriods } from "@/hooks/use-staking-periods";
 import { useEpochStatus } from "@/hooks/use-epoch-status";
 import { formatDurationHyphenated } from "@/utils/duration";
@@ -15,16 +16,23 @@ import { StakingHeroBackdrop } from "@/components/home/StakingHeroBackdrop";
 import { StakingHeroHeadline } from "@/components/home/StakingHeroHeadline";
 
 export default function HomePage() {
-  const { globalStats, error: statsError, isLoading } = useGlobalStats();
-  const directory = usePoolAddresses({ includeInactive: true });
+  const indexing = useStakingIndexStatus();
+  const { globalStats, error: statsError, isLoading } = useGlobalStats({ enabled: indexing.ready });
+  const directory = usePoolAddresses({ includeInactive: true, enabled: indexing.ready });
   const periods = useStakingPeriods();
   const votingClock = useEpochStatus();
   const votingTimingReady = !votingClock.loading && !votingClock.error && Number.isSafeInteger(votingClock.epochDuration) && votingClock.epochDuration > 0;
   const contract = useContractVersion();
+  const hasSeparateLegacy = Boolean(
+    ENV.LEGACY_AVAILABLE &&
+    ENV.CHAIN.STAKING_V1_ADDRESS &&
+    ENV.CHAIN.STAKING_V2_ADDRESS &&
+    ENV.CHAIN.STAKING_V1_ADDRESS.toLowerCase() !== ENV.CHAIN.STAKING_V2_ADDRESS.toLowerCase(),
+  );
   const split = useRewardSplit();
-  const directoryReady = !directory.loading && !directory.error && !directory.hasMore;
+  const directoryReady = indexing.ready && !directory.loading && !directory.error && !directory.hasMore;
   const total = directoryReady ? totalPoolPrincipal(directory.pools) : null;
-  const statsReady = !isLoading && !statsError && globalStats &&
+  const statsReady = indexing.ready && !isLoading && !statsError && globalStats &&
     Number.isFinite(globalStats.avgApy) && globalStats.avgApy >= 0 &&
     Number.isInteger(globalStats.activePoolsCount) && globalStats.activePoolsCount >= 0 &&
     Number.isInteger(globalStats.totalPoolsCount) && globalStats.totalPoolsCount >= globalStats.activePoolsCount;
@@ -43,6 +51,22 @@ export default function HomePage() {
       </div>
     </section>
 
+    {hasSeparateLegacy && <section
+      aria-labelledby="legacy-staking-heading"
+      className="glass-card flex flex-wrap items-center justify-between gap-5 p-6 sm:p-8"
+    >
+      <div className="max-w-2xl">
+        <h2 id="legacy-staking-heading" className="text-xl font-semibold">Legacy withdrawals and Staking V2</h2>
+        <p className="mt-2 text-sm leading-7 text-muted-foreground">
+          Legacy positions stay in the original contract. Unstake there, wait for release, then claim your BDAG.
+          You can use the same wallet and network to stake in V2. New positions in Staking V2 begin a fresh bonding period.
+        </p>
+      </div>
+      <Button asChild variant="outline">
+        <Link to="/legacy">Withdraw from Legacy <ArrowRight className="h-4 w-4" /></Link>
+      </Button>
+    </section>}
+
     <section className="grid gap-4 lg:grid-cols-[1.25fr_.75fr]">
       <article className="glass-card p-6 sm:p-8"><div className="staking-glass-icon"><Vote className="h-6 w-6" /></div><p className="data-label mt-6 text-primary">Staking voting power</p><h2 className="mt-3 text-2xl font-semibold">Earn your voice through pool rewards</h2><p className="mt-4 max-w-2xl text-sm leading-7 text-muted-foreground">Every eligible staking reward carries its full voting weight in the next epoch. Deposits and existing principal do not add votes. Your power is active automatically, expires with the voting epoch, and can be recorded with an optional non-transferable receipt.</p><Button asChild className="mt-6"><Link to="/credentials">View voting power <ArrowRight className="h-4 w-4" /></Link></Button></article>
       <aside className="glass-card p-6 sm:p-8"><p className="data-label">Before you stake</p><p className="mt-4 text-lg leading-8">Rewards vary by pool.<br />Withdrawals have a waiting period.<br />You approve every transaction.</p><p className="mt-5 text-sm leading-6 text-muted-foreground">{contract.isLoading ? "Reading the minimum deposit…" : contract.error ? "Minimum deposit is temporarily unavailable." : `You can start from ${formatNumber(contract.minStake, 4)} BDAG.`}</p></aside>
@@ -53,7 +77,7 @@ export default function HomePage() {
         <div className="stat-card"><p className="data-label">Total staked · all pools</p><p className="mt-3 font-mono text-3xl text-primary">{total === null ? "Unavailable" : formatNumber(total, 2)} {total !== null && <span className="text-sm text-muted-foreground">BDAG</span>}</p><p className="mt-3 text-sm text-muted-foreground">Principal across active and inactive pools.</p></div>
         <div className="stat-card"><p className="data-label">Active pools</p><p className="mt-3 font-mono text-3xl">{statsReady ? globalStats.activePoolsCount : "Unavailable"}{statsReady && <span className="text-sm text-muted-foreground"> / {globalStats.totalPoolsCount} total</span>}</p><p className="mt-3 text-sm text-muted-foreground">Compare pools before choosing where to stake.</p></div>
         <div className="stat-card"><p className="data-label">Average estimated APY</p><p className="mt-3 font-mono text-3xl">{statsReady ? `${formatNumber(globalStats.avgApy, 2)}%` : "Unavailable"}</p><p className="mt-3 text-sm text-muted-foreground">Weighted by stake in active pools. Variable, not guaranteed.</p></div>
-      </div>{(statsError || (!isLoading && !statsReady) || directory.error || directory.hasMore || (directoryReady && total === null)) && <p role="status" className="mt-4 text-sm text-warning">Some network figures are unavailable or still loading. An unavailable value is not zero.</p>}
+      </div>{indexing.message ? <p role="status" className="mt-4 text-sm text-warning">{indexing.message}</p> : (statsError || (!isLoading && !statsReady) || directory.error || directory.hasMore || (directoryReady && total === null)) && <p role="status" className="mt-4 text-sm text-warning">Some network figures are unavailable or still loading. An unavailable value is not zero.</p>}
       {ENV.IS_TESTNET && <p className="mt-4 text-sm leading-6 text-muted-foreground">This is a private test network. Its accelerated rewards and timing do not predict mainnet returns. Balances on another devnet are separate.</p>}
     </section>
 
@@ -62,6 +86,28 @@ export default function HomePage() {
     <section className="grid gap-8 lg:grid-cols-2"><div className="glass-card p-6 sm:p-8"><h2 className="text-2xl font-semibold">Understand your rewards</h2><p className="mt-4 text-sm leading-7 text-muted-foreground">APY means annual percentage yield: an estimate of what a pool could earn over a year at current conditions. Your actual rewards depend on the pool’s mining rewards, total stake, and protocol settings.</p><p className="mt-4 text-sm leading-7 text-muted-foreground">{split.data && !split.error ? `The current subsidy split is ${split.data.miners}% for miners and ${split.data.stakers}% for stakers. That ${split.data.stakers}% is the stakers’ share of mining rewards, not a ${split.data.stakers}% return on your deposit.` : "The current miner/staker reward split is temporarily unavailable."}</p><p className="mt-4 text-sm leading-7 text-muted-foreground">Rewards stay in your pool position automatically. To withdraw earnings, unstake that amount, wait for release, then claim. There is no separate instant reward payout.</p><Link to="/pools" className="mt-6 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary">Compare current pool rates <ArrowRight className="h-4 w-4" /></Link></div>
       <div className="glass-card p-6 sm:p-8"><h2 className="text-2xl font-semibold">Know when you can withdraw</h2><dl className="mt-5 divide-y divide-border text-sm">{[["Initial bonding period", timingReady ? periods.formatted.initialBondingPlain : "Unavailable"], ["Unbonding period", timingReady ? periods.formatted.unbondingPlain : "Unavailable"], ["Reward epoch", timingReady ? periods.formatted.epochPlain : "Unavailable"]].map(([label, value]) => <div key={label} className="flex justify-between gap-4 py-4"><dt className="text-muted-foreground">{label}</dt><dd className="text-right font-medium">{value}</dd></div>)}</dl><p className="mt-4 text-sm leading-7 text-muted-foreground">Release is rounded to an epoch boundary. Your portfolio shows the exact time. Initial bonding, other pending exits, and contract restrictions may delay claiming.</p><p className="mt-4 text-xs leading-6 text-primary">{votingTimingReady ? `Voting uses ${formatDurationHyphenated(votingClock.epochDuration / 1000)} epochs on this network.` : "Voting epoch timing is temporarily unavailable."} Deposit locks and withdrawal waiting periods are separate and are read from the staking contract above.</p></div></section>
     <section className="glass-card grid gap-6 p-6 sm:p-8 lg:grid-cols-[auto_1fr_auto] lg:items-center"><div className="staking-glass-icon"><ShieldCheck className="h-6 w-6" /></div><div><h2 className="text-xl font-semibold">Built for verification, not guesswork</h2><p className="mt-2 text-sm leading-7 text-muted-foreground">Pool totals, timing, contract details, and credential status come from the configured BlockDAG network. If a value cannot be verified, the interface labels it unavailable instead of treating it as zero.</p></div><Link to="/#network-details" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary">Read the safeguards <ArrowRight className="h-4 w-4" /></Link></section>
-    <details id="network-details" className="border-y border-border py-5"><summary className="cursor-pointer text-sm font-medium">Network and contract details</summary><dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2"><div><dt className="text-muted-foreground">Network</dt><dd className="mt-1">{ENV.NETWORK_LABEL} · chain {ENV.CHAIN.ID}</dd></div><div><dt className="text-muted-foreground">Staking contract</dt><dd className="mt-1 break-all font-mono text-xs">{contract.address}</dd></div><div className="sm:col-span-2"><dt className="text-muted-foreground">Genesis hash</dt><dd className="mt-1 break-all font-mono text-xs">{ENV.CHAIN.EXPECTED_GENESIS_HASH}</dd></div></dl><p className="mt-5 text-sm leading-6 text-muted-foreground">Existing positions stay at the retained staking proxy when it upgrades. Legacy Staking in your portfolio provides an exit-only view.</p></details>
+    <details id="network-details" className="border-y border-border py-5">
+      <summary className="cursor-pointer text-sm font-medium">Network and contract details</summary>
+      <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-muted-foreground">Network</dt>
+          <dd className="mt-1">{ENV.NETWORK_LABEL} · chain {ENV.CHAIN.ID}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{hasSeparateLegacy ? "Staking V2 contract" : "Staking contract"}</dt>
+          <dd className="mt-1 break-all font-mono text-xs">
+            {hasSeparateLegacy ? ENV.CHAIN.STAKING_V2_ADDRESS : contract.address}
+          </dd>
+        </div>
+        {hasSeparateLegacy && <div>
+          <dt className="text-muted-foreground">Legacy contract</dt>
+          <dd className="mt-1 break-all font-mono text-xs">{ENV.CHAIN.STAKING_V1_ADDRESS}</dd>
+        </div>}
+        <div className="sm:col-span-2">
+          <dt className="text-muted-foreground">Genesis hash</dt>
+          <dd className="mt-1 break-all font-mono text-xs">{ENV.CHAIN.EXPECTED_GENESIS_HASH}</dd>
+        </div>
+      </dl>
+    </details>
   </div>;
 }
