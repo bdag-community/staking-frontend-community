@@ -48,13 +48,13 @@ import { apiEndpoint, apiMethods } from "@/config/apiEndpoints";
 import { resilientSWRConfig, swrFetcher } from "@/utils/swr-helpers";
 import { ENV } from "@/config/env";
 import { formatNumber, formatUtcDateTime, truncatedHash } from "@/lib/utils";
-import { formatEther } from "viem";
+import { formatEther, zeroAddress } from "viem";
 import { formatCredentialWeight } from '@/lib/credential-eligibility';
 import type { Address } from "viem";
 import { sortPools, type PoolSort } from "@/lib/pool-view";
 import { getFreshWalletWriteBlockReason } from "@/lib/staking-boundaries";
 import { useWalletNetworkValidation } from "@/hooks/use-wallet-network-validation";
-import type { PoolAddressesResponse, PoolData } from "@/utils/interface";
+import type { PoolAddressesResponse, PoolData, Transaction } from "@/utils/interface";
 import { CredentialActionPanel } from "@/components/credentials/CredentialActionPanel";
 import { LegacyPositionList } from "@/components/legacy/LegacyPositionList";
 import { StakingPageHero, type StakingArtKind } from "@/components/layout/StakingPageHero";
@@ -254,6 +254,15 @@ export const LegacyPage = () => {
   const { legacyHistoryIncomplete } = useStakingIndexStatus();
   // Wallet pool discovery works with both the original API and the DAO indexer.
   const { data, error: discoveryError, mutate } = useSWR(address ? apiEndpoint.totalStaked(address) : null, (url) => swrFetcher(requestApi, url), resilientSWRConfig);
+  const mainnetWallet = Number(ENV.CHAIN.ID) === 1404 && isConnected ? address : undefined;
+  const { data: legacyHistory, error: historyError } = useSWR<{
+    activities?: Pick<Transaction, "poolAddress" | "fromPoolAddress" | "toPoolAddress">[];
+    historyCoverage?: { legacy?: { eventHistoryComplete?: boolean; poolDiscoveryComplete?: boolean } };
+  }>(
+    mainnetWallet ? apiEndpoint.legacy(mainnetWallet) : null,
+    (url) => swrFetcher(requestApi, url),
+    { ...resilientSWRConfig, refreshInterval: 30_000 },
+  );
   const legacyStaking = useStakingContract({ version: "v1" });
   const requests = useUnbondingRequests({ version: "v1" });
   const knownPools = usePoolAddresses({ includeInactive: true });
@@ -265,7 +274,24 @@ export const LegacyPage = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [manualPool, setManualPool] = useState("");
   const walletPools = (data as { pools?: { poolAddress: string }[] } | undefined)?.pools?.map(pool => pool.poolAddress) ?? [];
-  const candidatePools = mergeLegacyPoolAddresses(walletPools, requests.unbondingRequests.map(request => request.pool), knownPools.pools.map(pool => pool.poolAddress), [manualPool.trim()]);
+  // Even historical or inactive pools can hold a live V1 position. Event
+  // records only suggest addresses to check on chain.
+  const historicalPools = Array.isArray(legacyHistory?.activities)
+    ? legacyHistory.activities.flatMap((row) => [row?.poolAddress, row?.fromPoolAddress, row?.toPoolAddress])
+        .filter((pool): pool is string => typeof pool === "string" && pool !== zeroAddress)
+    : [];
+  const coverage = legacyHistory?.historyCoverage?.legacy;
+  const incompleteHistory = legacyHistoryIncomplete || coverage?.eventHistoryComplete === false;
+  const incompleteDiscovery = historyError || discoveryError || knownPools.error || knownPools.hasMore ||
+    coverage?.poolDiscoveryComplete === false;
+  const candidatePools = mergeLegacyPoolAddresses(
+    walletPools,
+    requests.unbondingRequests.map(request => request.pool),
+    knownPools.pools.map(pool => pool.poolAddress),
+    historicalPools,
+    // A native pool operator's self-stake can lack a Legacy event.
+    [manualPool.trim(), ...(mainnetWallet ? [mainnetWallet] : [])],
+  );
   const positions = useLegacyPositions(candidatePools);
   const now = clock.chainTime;
   const allExitsMature = now !== undefined && requests.unbondingRequests.every(request => request.isClaimed || Number(request.releaseTime) <= now);
@@ -291,7 +317,7 @@ export const LegacyPage = () => {
       <TransactionStatusNotice transaction={legacyStaking.transactionStatus} />
       {actionError && <p role="alert" className="rounded-xl border border-warning/30 p-4 text-sm text-warning">{actionError}</p>}
       <section className="border-l-2 border-primary/50 pl-5"><h2 className="font-semibold">Two steps to withdraw</h2><p className="mt-2 text-sm leading-7 text-muted-foreground">1. Choose an amount to unstake. 2. Return here to claim after the release date. {periods.error || periods.isLoading ? "Waiting periods are loading from the contract." : `This network uses ${periods.formatted.unbondingPlain} unbonding, rounded to an epoch boundary.`} Initial bonding and any other pending exits must also finish.</p>{bonding.bondingEndsAt > (now ?? 0) && <p className="mt-2 text-sm text-primary">Initial bonding ends {formatUtcDateTime(bonding.bondingEndsAt * 1000)}.</p>}</section>
-      {(legacyHistoryIncomplete || discoveryError || knownPools.error || knownPools.hasMore) && <p role="status" className="text-sm leading-6 text-warning">{legacyHistoryIncomplete ? "Legacy event history is incomplete." : "Pool discovery is incomplete."} Enter a known pool address below to read its position directly from the contract.</p>}
+      {(incompleteHistory || incompleteDiscovery) && <p role="status" className="text-sm leading-6 text-warning">{incompleteHistory ? "Legacy event history is incomplete." : "Pool discovery is incomplete."} Enter a known pool address below to read its position directly from the contract.</p>}
       <LegacyPositionList positions={positions.positions.filter(position => position.shares > 0n)} isLoading={positions.isLoading || knownPools.loading} error={positions.error} isPending={legacyStaking.isPending} unstakingPool={unstakingPool} onUnstake={(pool, amount) => void unstakeLegacy(pool, amount)} />
       <section className="glass-card overflow-hidden"><div className="border-b border-border px-5 py-4"><h2 className="font-semibold">Waiting to withdraw</h2><p className="mt-1 text-xs text-muted-foreground">A claim settles all your matured withdrawal requests, including principal and rewards.</p></div>{requests.error ? <p role="status" className="p-5 text-sm text-warning">Withdrawal requests are unavailable. Claim is disabled until the contract read succeeds.</p> : requests.isLoading ? <p className="p-5 text-sm text-muted-foreground">Reading withdrawal requests…</p> : requests.unbondingRequests.filter(request => !request.isClaimed).length ? requests.unbondingRequests.filter(request => !request.isClaimed).map((request, index) => <div key={`${request.pool}-${index}`} className="grid gap-4 border-b border-border px-5 py-5 sm:grid-cols-[1.4fr_1fr_auto] sm:items-center"><div><p className="font-mono text-base text-primary">{formatNumber(formatEther(request.amount), 6)} BDAG</p><p className="mt-1 break-all font-mono text-xs text-muted-foreground">{request.pool}</p></div><div className="text-sm"><p>{formatUtcDateTime(Number(request.releaseTime) * 1000)}</p><p className="mt-1 text-muted-foreground">{claimBlocked ? "Waiting for release conditions" : "Ready to claim"}</p></div><Button variant="outline" disabled={claimBlocked || legacyStaking.isPending || claimingPool !== null} onClick={() => void claimLegacy(request.pool)}>{claimingPool === request.pool ? "Claiming…" : "Claim BDAG"}</Button></div>) : <p className="p-5 text-sm text-muted-foreground">No pending withdrawals on this network.</p>}</section>
       <details className="glass-card p-5"><summary className="cursor-pointer text-sm font-medium">Missing a pool? Enter its address</summary><label className="mt-4 block space-y-2 text-sm"><span>Pool address</span><Input aria-label="Historical pool address" value={manualPool} onChange={event => setManualPool(event.target.value)} placeholder="0x…" /></label></details>
