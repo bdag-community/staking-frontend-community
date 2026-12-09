@@ -4,10 +4,16 @@ import { MemoryRouter } from "react-router-dom";
 import HomePage from "@/pages/HomePage";
 import { ENV } from "@/config/env";
 const testEnv = vi.hoisted(() => ({
+  LEGACY_AVAILABLE: true,
   LEGACY_ONLY: false,
   IS_TESTNET: true,
   NETWORK_LABEL: "DAO rehearsal devnet",
-  CHAIN: { ID: "8008", EXPECTED_GENESIS_HASH: "0x123" },
+  CHAIN: {
+    ID: "8008",
+    EXPECTED_GENESIS_HASH: "0x123",
+    STAKING_V1_ADDRESS: "0x123",
+    STAKING_V2_ADDRESS: "0x123",
+  },
 }));
 const state = vi.hoisted(() => ({ directory: { pools: [{ totalStaked: "20" }, { totalStaked: "5" }], loading: false, error: null as string | null, hasMore: false }, stats: { globalStats: { activePoolsCount: 1, totalPoolsCount: 2, avgApy: 12 }, error: null as string | null, isLoading: false } }));
 vi.mock("@/config/env", () => ({ ENV: testEnv }));
@@ -64,5 +70,30 @@ describe("staking home", () => {
     render(<MemoryRouter><HomePage /></MemoryRouter>);
     expect(screen.queryByText("12%")).not.toBeInTheDocument();
     expect(screen.getByText(/Some network figures are unavailable/)).toHaveAttribute("role", "status");
+  });
+  it("makes Mainnet Legacy exits visible while identifying the separate V2 position", () => {
+    const original = { ...testEnv };
+    const legacyAddress = "0x08bd519f611556dc148e7bffe8d6f078f23a8ef7";
+    const v2Address = "0x1000000000000000000000000000000000000020";
+    Object.assign(testEnv, {
+      IS_TESTNET: false,
+      NETWORK_LABEL: "BlockDAG Mainnet",
+      CHAIN: {
+        ...original.CHAIN,
+        ID: "1404",
+        STAKING_V1_ADDRESS: legacyAddress,
+        STAKING_V2_ADDRESS: v2Address,
+      },
+    });
+    try {
+      render(<MemoryRouter><HomePage /></MemoryRouter>);
+      expect(screen.getByRole("link", { name: "Withdraw from Legacy" })).toHaveAttribute("href", "/legacy");
+      expect(screen.getByText(/New positions in Staking V2 begin a fresh bonding period/)).toBeInTheDocument();
+      expect(screen.getByText("Legacy contract").nextElementSibling).toHaveTextContent(legacyAddress);
+      expect(screen.getByText("Staking V2 contract").nextElementSibling).toHaveTextContent(v2Address);
+      expect(screen.getByText("BlockDAG Mainnet · chain 1404")).toBeInTheDocument();
+    } finally {
+      Object.assign(testEnv, original);
+    }
   });
 });
