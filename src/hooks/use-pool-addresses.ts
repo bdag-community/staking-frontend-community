@@ -10,13 +10,14 @@ import {
   resilientSWRConfig,
 } from "@/utils/swr-helpers";
 
-export const usePoolAddresses = ({ includeInactive = false }: { includeInactive?: boolean } = {}) => {
+export const usePoolAddresses = ({ includeInactive = false, enabled = true }: { includeInactive?: boolean; enabled?: boolean } = {}) => {
   const requestApi = useNetworkRequest();
+  const endpoint = enabled ? (includeInactive ? apiEndpoint.poolAddresses : apiEndpoint.activePoolAddresses) : null;
 
   const { data, error, size, setSize, isLoading, isValidating, mutate } =
     useSWRInfinite<PoolAddressesResponse>(
       (index, prev) =>
-        getCursorKey(index, prev, includeInactive ? apiEndpoint.poolAddresses : apiEndpoint.activePoolAddresses),
+        getCursorKey(index, prev, endpoint),
       (url) => swrFetcher(requestApi, url),
       resilientSWRConfig,
     );
