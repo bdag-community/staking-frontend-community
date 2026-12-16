@@ -19,6 +19,7 @@ export const useRefreshBalances = () => {
     // Scheduled refreshes can wait for the next interval. A one-off epoch
     // refresh must supersede any pending response from the previous epoch.
     for (const key of [
+      apiEndpoint.portfolio(address),
       apiEndpoint.totalStaked(address),
       apiEndpoint.rewards(address),
       apiEndpoint.stakedPools(address),

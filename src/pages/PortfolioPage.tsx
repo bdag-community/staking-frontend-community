@@ -295,7 +295,8 @@ const PortfolioPage: React.FC = () => {
     if (retryingBalances) return;
     setRetryingBalances(true);
     try {
-      await Promise.allSettled(failedReads.map(({ retry }) => retry()));
+      const retries = new Set(failedReads.map(({ retry }) => retry));
+      await Promise.allSettled(Array.from(retries, retry => retry()));
     } finally {
       setRetryingBalances(false);
     }

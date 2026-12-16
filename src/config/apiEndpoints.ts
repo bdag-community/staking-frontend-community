@@ -6,6 +6,7 @@ export const apiMethods = {
 } as const;
 
 export const apiEndpoint = {
+  portfolio: (address: string) => `/portfolio/${address.toLowerCase()}`,
   totalStaked: (address: string) => `/staker/totalStaked/${address}`,
   stakerInfo: (stakerAddress: string, poolAddress: string) =>
     `/staker/${stakerAddress}/pool/${poolAddress}`,
