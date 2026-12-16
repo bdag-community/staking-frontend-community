@@ -149,13 +149,9 @@ export const StakeModal: React.FC<StakeModalProps> = ({
     if (isSuccess && !isOnPortfolio) navigate("/portfolio");
   };
 
-  const canStake = useMemo(
-    () =>
-      isConnected &&
-      Boolean(targetPool) &&
-      !isInvalidAmount &&
-      !isInsufficientBalance &&
-      !getStakingActionBlockReason({
+  const stakeBlockReason = !isConnected || !address
+    ? `Connect your wallet on ${ENV.NETWORK_LABEL || "BlockDAG"} (chain ID ${blockdagTestnet.id}) to stake.`
+    : getStakingActionBlockReason({
         action: "stake",
         chainId,
         expectedChainId: blockdagTestnet.id,
@@ -164,21 +160,9 @@ export const StakeModal: React.FC<StakeModalProps> = ({
         genesisHash: networkValidation.genesisHash,
         expectedGenesisHash: networkValidation.expectedGenesisHash,
         isGenesisChecking: networkValidation.isGenesisChecking,
-      }) &&
-      !isContractStaking,
-    [isConnected, targetPool, isInvalidAmount, isInsufficientBalance, chainId, version, isContractStaking, networkValidation.genesisHash, networkValidation.expectedGenesisHash, networkValidation.isGenesisChecking],
-  );
-
-  const stakeBlockReason = getStakingActionBlockReason({
-    action: "stake",
-    chainId,
-    expectedChainId: blockdagTestnet.id,
-    contractVersion: version,
-    isPending: isContractStaking,
-    genesisHash: networkValidation.genesisHash,
-    expectedGenesisHash: networkValidation.expectedGenesisHash,
-    isGenesisChecking: networkValidation.isGenesisChecking,
-  });
+      });
+  const canStake = isConnected && Boolean(address && targetPool) && !isContractStaking &&
+    !isInvalidAmount && !isInsufficientBalance && !stakeBlockReason;
 
   const handleAmountChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {

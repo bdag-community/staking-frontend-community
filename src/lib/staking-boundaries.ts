@@ -32,11 +32,14 @@ export const getStakingActionBlockReason = ({
 }: BoundaryInput): string | null => {
   if (isPending) return "A staking transaction is already awaiting a receipt.";
   if (chainId !== undefined && chainId !== expectedChainId) {
-    return "Switch to the BlockDAG network before signing.";
+    return `Switch to the BlockDAG network with chain ID ${expectedChainId} before signing.`;
   }
   if (isGenesisChecking) return "Verifying the connected wallet network before signing.";
   if (expectedGenesisHash && genesisHash?.toLowerCase() !== expectedGenesisHash.toLowerCase()) {
-    return "This wallet is connected to a different BlockDAG network. Switch to the verified private devnet before signing.";
+    if (!genesisHash) {
+      return "Unable to verify your wallet network. Retry the network check before signing.";
+    }
+    return `This wallet is connected to a different BlockDAG network. Check the RPC for chain ID ${expectedChainId} before signing.`;
   }
   if (action === "stake" && !contractVersion.startsWith("2.")) {
     return "Staking is paused until the V2 contract is active.";

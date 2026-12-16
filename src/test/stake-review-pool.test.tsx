@@ -22,19 +22,20 @@ const poolDetails = {
 };
 const figuresKey = `/pools/${selected.poolAddress}/figures`;
 const index = { data: poolDetails as typeof poolDetails | undefined, ready: true };
+const connection = { connected: true, chainId: 1404, hash: "0x1234" as string | undefined };
 const stake = vi.fn();
 const setIsSuccess = vi.fn();
 const { quote, readPool } = vi.hoisted(() => ({ quote: vi.fn(), readPool: vi.fn() }));
 
 vi.mock("@/config/env", () => ({
-  ENV: { CHAIN: { ID: "1404", STAKING_CONTRACT_ADDRESS: "0x1000000000000000000000000000000000000020" } },
+  ENV: { NETWORK_LABEL: "BlockDAG Mainnet", CHAIN: { ID: "1404", STAKING_CONTRACT_ADDRESS: "0x1000000000000000000000000000000000000020" } },
 }));
 vi.mock("@/config/reown", () => ({ blockdagTestnet: { id: 1404 } }));
 vi.mock("@/hooks/use-wallet", () => ({
-  useWallet: () => ({ isConnected: true, chainId: 1404, address: wallet, balanceData: { value: parseEther("100") } }),
+  useWallet: () => ({ isConnected: connection.connected, chainId: connection.chainId, address: connection.connected ? wallet : undefined, balanceData: { value: parseEther("100") } }),
 }));
 vi.mock("@/hooks/use-wallet-network-validation", () => ({
-  useWalletNetworkValidation: () => ({ genesisHash: "0x1234", expectedGenesisHash: "0x1234", isGenesisChecking: false }),
+  useWalletNetworkValidation: () => ({ genesisHash: connection.hash, expectedGenesisHash: "0x1234", isGenesisChecking: false }),
 }));
 vi.mock("@/hooks/use-contract-version", () => ({
   useContractVersion: () => ({ version: "2.0.0", minStake: 1, minStakeRaw: parseEther("1") }),
@@ -64,6 +65,7 @@ beforeEach(() => {
   });
   index.data = poolDetails;
   index.ready = true;
+  Object.assign(connection, { connected: true, chainId: 1404, hash: "0x1234" });
   readPool.mockImplementation((key: string | null) => ({
     data: key === figuresKey ? index.data : undefined, isLoading: false, error: undefined,
   }));
@@ -125,4 +127,20 @@ it("blocks a cached pool when its figures failed to refresh", () => {
   expect(reviewStake()).toBeDisabled();
   expect(screen.queryByText(/12\.75%/)).not.toBeInTheDocument();
   expect(quote).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["disconnected", false, 1404, undefined, /connect your wallet on BlockDAG Mainnet .*1404/i],
+  ["unverified", true, 1404, undefined, /unable to verify/i],
+  ["on another chain", true, 1043, "0x1234", /switch.*1404/i],
+  ["on a different genesis", true, 1404, "0x9876", /different BlockDAG network.*1404/i],
+] as const)("shows accurate guidance and blocks a stake when the wallet is %s", (_state, connected, chainId, hash, message) => {
+  Object.assign(connection, { connected, chainId, hash });
+  const confirm = reviewStake();
+  expect(screen.getByRole("status")).toHaveTextContent(message);
+  expect(screen.getByRole("dialog")).not.toHaveTextContent(/devnet/i);
+  expect(confirm).toBeDisabled();
+  expect(screen.getByRole("button", { name: "MAX" })).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(stake).not.toHaveBeenCalled();
 });
