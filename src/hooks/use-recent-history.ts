@@ -1,4 +1,6 @@
-import { useMemo, useCallback } from "react";
+import { useMemo, useCallback, useContext } from "react";
+import { useSWRConfig } from "swr";
+import { PortfolioSnapshotContext } from "./use-portfolio-snapshot";
 import useSWRInfinite from "swr/infinite";
 import { useWallet } from "./use-wallet";
 import { apiEndpoint } from "@/config/apiEndpoints";
@@ -17,23 +19,32 @@ export const useRecentHistory = () => {
   const { address, isConnected } = useWallet();
   const requestApi = useNetworkRequest();
 
-  const { data, error, size, setSize, isLoading, isValidating, mutate } =
-    useSWRInfinite<RecentHistory>(
-      (index, prev) =>
-        getCursorKey(
-          index,
-          prev,
-          isConnected && address ? apiEndpoint.recentHistory(address) : null,
-        ),
-      (url) => swrFetcher(requestApi, url),
-      {
-        ...resilientSWRConfig,
-        refreshInterval:
-          isConnected && address ? LIVE_HISTORY_REFRESH_INTERVAL_MS : 0,
-        refreshWhenHidden: false,
-        refreshWhenOffline: false,
-      },
-    );
+  const snapshot = useContext(PortfolioSnapshotContext);
+  const waiting = snapshot && !snapshot.data;
+  const base = !waiting && isConnected && address ? apiEndpoint.recentHistory(address) : null;
+  const { cache } = useSWRConfig();
+
+  const pages = useSWRInfinite<RecentHistory>(
+    (index, prev) => getCursorKey(index, prev, base),
+    (url: string) => {
+      // A previous visit may have polled a newer page than the cached
+      // portfolio. Only seed the first page when its own cache is cold.
+      if (url === base && cache.get(url)?.data === undefined && snapshot?.data?.history) {
+        return snapshot.data.history;
+      }
+      return swrFetcher<RecentHistory>(requestApi, url);
+    },
+    {
+      ...resilientSWRConfig,
+      revalidateIfStale: !snapshot,
+      refreshInterval:
+        isConnected && address ? LIVE_HISTORY_REFRESH_INTERVAL_MS : 0,
+      refreshWhenHidden: false,
+      refreshWhenOffline: false,
+    },
+  );
+  const { data, size, setSize } = pages;
+  const { error, isLoading, isValidating, mutate } = waiting ? snapshot : pages;
   const history = useMemo(
     () => flattenPages<Transaction>(data ?? [], "activities"),
     [data],

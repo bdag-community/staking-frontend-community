@@ -1,4 +1,5 @@
-import { useMemo, useCallback } from "react";
+import { useContext, useMemo } from "react";
+import { PortfolioSnapshotContext } from "./use-portfolio-snapshot";
 import useSWR from "swr";
 import { useWallet } from "./use-wallet";
 import { formatNumber } from "@/lib/utils";
@@ -16,11 +17,14 @@ export const useTotalStaked = () => {
   const { address, isConnected } = useWallet();
   const requestApi = useNetworkRequest();
 
-  const { data, error, isLoading, isValidating, mutate } = useSWR(
-    isConnected && address ? apiEndpoint.totalStaked(address) : null,
+  const snapshot = useContext(PortfolioSnapshotContext);
+  const standalone = useSWR<TotalStakedResponse>(
+    !snapshot && isConnected && address ? apiEndpoint.totalStaked(address) : null,
     (url) => swrFetcher(requestApi, url),
     resilientSWRConfig,
   );
+  const { error, isLoading, isValidating, mutate } = snapshot ?? standalone;
+  const data = snapshot ? snapshot.data?.balances : standalone.data;
   const isRetrying = Boolean(error && isRetryableRequestError(error));
   const isTakingLonger = useDelayedLoading(
     isLoading || isValidating || isRetrying,
