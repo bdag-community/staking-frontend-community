@@ -1,11 +1,10 @@
 import { LegacyStakingLink } from "@/components/legacy/LegacyStakingLink";
 import React, { useState, useCallback, useMemo } from "react";
 import useSWR from "swr";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { formatEther, parseEther } from "viem";
 import { useStakingContract } from "@/hooks/use-staking-contract";
 
-import { StakeModal } from "@/components/ui/StakeModal";
 import { useTotalStaked } from "@/hooks/use-total-staked";
 import { useUserRewards } from "@/hooks/use-user-rewards";
 import { useUserStakedPools } from "@/hooks/use-user-staked-pools";
@@ -36,6 +35,7 @@ import { PortfolioConnectPrompt } from "@/components/portfolio/PortfolioConnectP
 import { StakingPageHero } from "@/components/layout/StakingPageHero";
 
 const PortfolioPage: React.FC = () => {
+  const navigate = useNavigate();
   const { isConnected, address } = useWallet();
   const requestApi = useNetworkRequest();
   const { data: legacyState } = useSWR<{ activities?: unknown[]; repair?: { status?: string; amount?: string; strandedPrincipal?: string } | null }>(
@@ -186,10 +186,6 @@ const PortfolioPage: React.FC = () => {
     isLoadingUnbonding,
   ]);
 
-  const [selectedPoolAddress, setSelectedPoolAddress] = useState<string | null>(
-    null,
-  );
-  const [isStakeModalOpen, setIsStakeModalOpen] = useState(false);
   // const [unstakePoolId, setUnstakePoolId] = useState<string | null>(null);
   const [showUnstakeAllDialog, setShowUnstakeAllDialog] = useState(false);
   const [showUnstakeStakeDialog, setShowUnstakeStakeDialog] = useState(false);
@@ -251,16 +247,6 @@ const PortfolioPage: React.FC = () => {
   const hasDataServiceError = Boolean(
     isConnected && (totalStakedError || rewardsError || unbondingError || historyError),
   );
-
-  // const handleStakeMore = useCallback((poolAddress: string) => {
-  //   setSelectedPoolAddress(poolAddress);
-  //   setIsStakeModalOpen(true);
-  // }, []);
-
-  const handleStakeGeneral = useCallback(() => {
-    setSelectedPoolAddress(null);
-    setIsStakeModalOpen(true);
-  }, []);
 
   // const handleUnstake = useCallback((poolId: string) => {
   //   setUnstakePoolId(poolId);
@@ -443,7 +429,7 @@ const PortfolioPage: React.FC = () => {
             setShowUnstakeStakeDialog(true);
           }}
           onClaimAll={() => setShowClaimAllDialog(true)}
-          onStake={handleStakeGeneral}
+          onStake={() => navigate("/stake")}
         />
 
         {/* <StakedPoolsList
@@ -468,15 +454,6 @@ const PortfolioPage: React.FC = () => {
           onLoadMore={loadMore}
         />
       </div>
-
-      <StakeModal
-        pool={selectedPoolAddress}
-        isOpen={isStakeModalOpen}
-        onClose={() => {
-          setIsStakeModalOpen(false);
-          setSelectedPoolAddress(null);
-        }}
-      />
 
       {/* <UnstakeConfirmationDialog
         isOpen={!!unstakePoolId}
