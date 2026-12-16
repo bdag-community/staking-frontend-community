@@ -36,6 +36,7 @@ interface RewardDistributionCardProps {
   pendingAction?: StakingAction | null;
   isLoading?: boolean;
   isClaimLocked: boolean;
+  unbondingFull?: boolean;
   latestReleaseTime: number | null;
   hasPendingUnbonding: boolean;
   claimableAmount: string | number;
@@ -57,6 +58,7 @@ export const RewardDistributionCard: React.FC<RewardDistributionCardProps> = ({
   pendingAction = null,
   isLoading = false,
   isClaimLocked,
+  unbondingFull = false,
   latestReleaseTime,
   hasPendingUnbonding,
   claimableAmount,
@@ -67,8 +69,8 @@ export const RewardDistributionCard: React.FC<RewardDistributionCardProps> = ({
 }) => {
   const hasDisplayablePendingRewards =
     parseBdagToWei(totalPendingRewards) >= MIN_DISPLAYED_REWARD_WEI;
-  const isUnstakeRewardsDisabled = !hasDisplayablePendingRewards;
-  const isUnstakeStakeDisabled = Number(totalStaked) <= 0;
+  const isUnstakeRewardsDisabled = unbondingFull || !hasDisplayablePendingRewards;
+  const isUnstakeStakeDisabled = unbondingFull || Number(totalStaked) <= 0;
   const isConfirmingUnstakeRewards =
     isConfirmingTx && pendingAction === "unstakeRewards";
   const isConfirmingUnstakeStake =
@@ -88,6 +90,11 @@ export const RewardDistributionCard: React.FC<RewardDistributionCardProps> = ({
       )}
     >
       <CardContent className="p-4 sm:p-6">
+        {unbondingFull && (
+          <p role="status" className="mb-4 text-sm text-warning">
+            Your unbonding queue is full. Claim released BDAG when eligible before unstaking more.
+          </p>
+        )}
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="flex items-center gap-4 md:flex-1">
             <div className="p-3 rounded-xl bg-primary/10">
@@ -132,7 +139,7 @@ export const RewardDistributionCard: React.FC<RewardDistributionCardProps> = ({
                   </SimpleTooltip>
                   <SimpleTooltip
                     content={
-                      isUnstakeRewardsDisabled
+                      unbondingFull ? null : isUnstakeRewardsDisabled
                         ? "You have no earned rewards to unstake."
                         : "Unstake your earned rewards to begin the unbonding process."
                     }
@@ -204,7 +211,7 @@ export const RewardDistributionCard: React.FC<RewardDistributionCardProps> = ({
                 <div className="grid grid-cols-1 gap-3 md:gap-8 w-full">
                     <SimpleTooltip
                       content={
-                        isUnstakeStakeDisabled
+                        unbondingFull ? null : isUnstakeStakeDisabled
                           ? "You have no staked BDAG to unstake."
                           : "Unstake your staked BDAG to begin the unbonding process."
                       }

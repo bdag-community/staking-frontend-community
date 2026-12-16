@@ -18,9 +18,12 @@ import { formatNumber, formatCompactNumber } from "@/lib/utils";
 import { StatCardSkeleton } from "@/components/skeletons/StakingSkeletons";
 import {ENV} from "@/config/env";
 
+// A failed read must stay distinct from a verified zero.
+type StatValue = string | number | null;
+
 interface StatItemProps {
     label: string;
-    value: string | number;
+    value: StatValue;
     icon: LucideIcon;
     iconColorClass: string;
     isLoading: boolean;
@@ -30,6 +33,18 @@ interface StatItemProps {
     supportingClassName?: string;
     valueColorClass?: string;
     borderClass?: string;
+}
+
+function UnavailableStat({ label, icon: Icon, iconColorClass }: Pick<StatItemProps, "label" | "icon" | "iconColorClass">) {
+    return (
+        <div className="flex items-center gap-3 p-4">
+            <div className={`rounded-lg p-2 ${iconColorClass}`}><Icon className="h-5 w-5" /></div>
+            <div>
+                <p className="text-sm text-muted-foreground">{label}</p>
+                <p className="font-medium text-warning">Unavailable</p>
+            </div>
+        </div>
+    );
 }
 
 const StatItem: React.FC<StatItemProps> = ({
@@ -45,6 +60,7 @@ const StatItem: React.FC<StatItemProps> = ({
     valueColorClass = "",
     borderClass = "border-none",
 }) => {
+    if (value === null) return <UnavailableStat label={label} icon={Icon} iconColorClass={iconColorClass} />;
     if (isLoading) return <StatCardSkeleton />;
 
     return (
@@ -96,6 +112,7 @@ const SubStatItem: React.FC<StatItemProps> = ({
     supportingClassName = "text-muted-foreground",
     valueColorClass = "",
 }) => {
+    if (value === null) return <UnavailableStat label={label} icon={Icon} iconColorClass={iconColorClass} />;
     if (isLoading) return <StatCardSkeleton />;
 
     return (
@@ -130,15 +147,16 @@ const SubStatItem: React.FC<StatItemProps> = ({
 
 interface PortfolioStatsProps {
     isLoadingTotal: boolean;
-    totalStaked: string | number;
+    totalStaked: StatValue;
     totalStakedSupportingText?: string;
     isLoadingRewards: boolean;
-    totalPendingRewards: string | number;
-    totalClaimedAmount: string | number;
-    totalClaimable: string | number;
-    weeklyEarnings: string | number;
-    awaitingUnbondingAmount: string | number;
+    totalPendingRewards: StatValue;
+    totalClaimedAmount: StatValue;
+    totalClaimable: StatValue;
+    weeklyEarnings: StatValue;
+    awaitingUnbondingAmount: StatValue;
     isLoadingUnbonding: boolean;
+    isLoadingClaim?: boolean;
     claimTooltip?: string;
     claimSupportingText?: string;
     isTakingLonger?: boolean;
@@ -155,6 +173,7 @@ export const PortfolioStats: React.FC<PortfolioStatsProps> = ({
     weeklyEarnings,
     awaitingUnbondingAmount,
     isLoadingUnbonding,
+    isLoadingClaim = isLoadingUnbonding,
     claimTooltip,
     claimSupportingText,
     isTakingLonger = false,
@@ -208,7 +227,7 @@ export const PortfolioStats: React.FC<PortfolioStatsProps> = ({
                     value={awaitingUnbondingAmount}
                     icon={Hourglass}
                     iconColorClass="bg-warning/10 text-primary"
-                    isLoading={isLoadingRewards || isLoadingUnbonding}
+                    isLoading={isLoadingUnbonding}
                     infoTooltip="Unstaked BDAG currently locked until the unbonding period completes. This uses the contract request amount."
                     valueColorClass="text-warning"
                              supportingText={claimSupportingText}
@@ -221,7 +240,7 @@ export const PortfolioStats: React.FC<PortfolioStatsProps> = ({
                     value={totalClaimable}
                     icon={LockOpen}
                     iconColorClass="bg-warning/10 text-primary"
-                    isLoading={isLoadingUnbonding}
+                    isLoading={isLoadingClaim}
                     infoTooltip={claimTooltip || "The total amount of unbonded BDAG available to be claimed."}
            
                 />
