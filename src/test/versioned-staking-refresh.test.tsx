@@ -1,5 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import useSWR, { SWRConfig } from 'swr';
+import useSWRInfinite from 'swr/infinite';
+import { apiEndpoint } from '@/config/apiEndpoints';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useRefreshBalances } from '@/hooks/use-refresh-balances';
 
@@ -28,4 +30,62 @@ it('refreshes versioned withdrawals and frozen bonds after a transaction without
   expect(result.current.legacy).toEqual([]);
   expect(result.current.bond).toBe(2000);
   expect(otherRead).toHaveBeenCalledTimes(1);
+});
+
+it('refreshes the connected wallet history key without restarting a slow balance read', async () => {
+  const cache = new Map();
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    <SWRConfig value={{ provider: () => cache, dedupingInterval: 0, shouldRetryOnError: false }}>{children}</SWRConfig>;
+  let finish!: (amount: string) => void;
+  const slow = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+  const activity = vi.fn(async () => 'confirmed');
+  const other = vi.fn(async () => 'other');
+  const { result } = renderHook(() => {
+    const balance = useSWR(apiEndpoint.totalStaked(wallet), slow);
+    const history = useSWRInfinite(() => apiEndpoint.recentHistory(wallet), activity);
+    useSWRInfinite(() => apiEndpoint.recentHistory(otherWallet), other);
+    return { balance: balance.data, history: history.data, ...useRefreshBalances() };
+  }, { wrapper });
+  await waitFor(() => expect(result.current.history).toEqual(['confirmed']));
+  expect(slow).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  try {
+    await act(async () => result.current.refreshWithIntervals());
+    expect(activity).toHaveBeenCalledTimes(2);
+    expect(other).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => result.current.refreshWithIntervals());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(activity).toHaveBeenCalledTimes(3); // first schedule cancelled
+    expect(slow).toHaveBeenCalledTimes(1);
+    await act(async () => { finish('200'); });
+    expect(result.current.balance).toBe('200');
+    await act(async () => { await vi.advanceTimersByTimeAsync(80000); });
+    expect(slow).toHaveBeenCalledTimes(2);
+    expect(activity).toHaveBeenCalledTimes(6);
+    expect(other).toHaveBeenCalledTimes(1);
+    await act(async () => { finish('201'); });
+    expect(result.current.balance).toBe('201');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it('supersedes an old in-flight reward read on a one-off epoch rollover', async () => {
+  const cache = new Map();
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>{children}</SWRConfig>;
+  let finishOld!: (value: string) => void;
+  const read = vi.fn(async () => 'new').mockImplementationOnce(() =>
+    new Promise<string>(resolve => { finishOld = resolve; }));
+  const { result } = renderHook(() => {
+    const reward = useSWR(apiEndpoint.rewards(wallet), read);
+    return { reward: reward.data, refresh: useRefreshBalances().refresh };
+  }, { wrapper });
+  expect(read).toHaveBeenCalledOnce();
+  await act(async () => result.current.refresh());
+  expect(result.current.reward).toBe('new');
+  await act(async () => finishOld('old'));
+  expect(result.current.reward).toBe('new');
 });

@@ -27,6 +27,8 @@ interface RecentActivityTableProps {
   isInitialLoading: boolean;
   hasMore: boolean;
   onLoadMore: () => void;
+  error?: string | null;
+  onRetry?: () => Promise<unknown>;
 }
 
 export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
@@ -35,14 +37,39 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
   isInitialLoading,
   hasMore,
   onLoadMore,
+  error,
+  onRetry,
 }) => {
+  const [retrying, setRetrying] = React.useState(false);
+  const retryActivity = async () => {
+    if (!onRetry || retrying) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   return (
     <Card className="glass-card border-primary/20 mt-8">
       <CardHeader>
         <CardTitle className="text-xl">Recent Activity</CardTitle>
       </CardHeader>
       <CardContent className="px-6 pb-6 pt-2">
-        {isInitialLoading ? (
+        {error && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+            <p role="status" className="text-warning">
+              {history.length ? "Recent activity may be out of date." : "Recent activity is unavailable."}
+            </p>
+            {onRetry && (
+              <Button variant="outline" disabled={retrying || isInitialLoading} onClick={retryActivity}>
+                {retrying || isInitialLoading ? "Retrying…" : "Retry activity"}
+              </Button>
+            )}
+          </div>
+        )}
+        {isInitialLoading && !error ? (
           <div className="space-y-4 py-4">
             {[1, 2, 3, 4, 5].map((i) => (
               <div
@@ -155,14 +182,14 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : error ? null : (
           <div className="text-center py-12 text-muted-foreground">
-            No recent activity found.
+            No recent activity yet. New transactions appear here after network confirmations and indexing.
           </div>
         )}
 
-        <div className="mt-8 flex justify-center border-t border-border/50 pt-6 min-h-[60px]">
-          {hasMore ? (
+        {hasMore && !error && (
+          <div className="mt-8 flex justify-center border-t border-border/50 pt-6 min-h-[60px]">
             <Button
               variant="outline"
               onClick={onLoadMore}
@@ -180,10 +207,8 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
                 )}
               </div>
             </Button>
-          ) : (
-            null
-          )}
-        </div>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

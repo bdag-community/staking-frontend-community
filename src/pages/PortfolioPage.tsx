@@ -1,5 +1,5 @@
 import { LegacyStakingLink } from "@/components/legacy/LegacyStakingLink";
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback, useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { Link, useNavigate } from "react-router-dom";
 import { formatEther, parseEther } from "viem";
@@ -7,7 +7,6 @@ import { useStakingContract } from "@/hooks/use-staking-contract";
 
 import { useTotalStaked } from "@/hooks/use-total-staked";
 import { useUserRewards } from "@/hooks/use-user-rewards";
-import { useUserStakedPools } from "@/hooks/use-user-staked-pools";
 import { useRecentHistory } from "@/hooks/use-recent-history";
 import { useEpochStatus } from "@/hooks/use-epoch-status";
 import { useUnbondingRequests } from "@/hooks/use-unbonding-requests";
@@ -20,11 +19,11 @@ import {
 // Sub-components
 import { PortfolioStats } from "@/components/portfolio/PortfolioStats";
 import { RewardDistributionCard } from "@/components/portfolio/RewardDistributionCard";
-// import { StakedPoolsList } from "@/components/portfolio/StakedPoolsList";
 import { RecentActivityTable } from "@/components/portfolio/RecentActivityTable";
 import { UnstakeConfirmationDialog } from "@/components/portfolio/UnstakeConfirmationDialog";
 import { ClaimRewardsDialog } from "@/components/portfolio/ClaimRewardsDialog";
 import { formatNumber, formatUtcDateTime } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { ConfirmingOverlay } from "@/components/ui/confirming-overlay";
 import { TransactionStatusNotice } from "@/components/ui/transaction-status-notice";
 import { useWallet } from "@/hooks/use-wallet";
@@ -33,6 +32,11 @@ import { apiEndpoint } from "@/config/apiEndpoints";
 import { swrFetcher, resilientSWRConfig } from "@/utils/swr-helpers";
 import { PortfolioConnectPrompt } from "@/components/portfolio/PortfolioConnectPrompt";
 import { StakingPageHero } from "@/components/layout/StakingPageHero";
+
+// StakingPoolV2._unstake adds one request per pool, including partial exits.
+// Mature requests still occupy a slot until claimStake removes them.
+const MAX_UNBONDING_REQUESTS = 100;
+const MAX_MULTI_UNSTAKE_LIMIT = 200;
 
 const PortfolioPage: React.FC = () => {
   const navigate = useNavigate();
@@ -59,6 +63,7 @@ const PortfolioPage: React.FC = () => {
     totalClaimedAmount,
     weeklyEarnings,
     error: totalStakedError,
+    refetch: refetchTotal,
     pools: totalStakedPools,
     isLoading: isLoadingTotal,
     isTakingLonger: isTotalTakingLonger,
@@ -70,12 +75,15 @@ const PortfolioPage: React.FC = () => {
     totalPendingRewards,
     poolRewards,
     error: rewardsError,
+    refetch: refetchRewards,
   } = useUserRewards();
 
-  const { stakedPools } = useUserStakedPools();
-
-  const { unbondingRequests, isLoading: isLoadingUnbonding, error: unbondingError } =
-    useUnbondingRequests();
+  const {
+    unbondingRequests,
+    isLoading: isLoadingUnbonding,
+    error: unbondingError,
+    refetch: refetchUnbonding,
+  } = useUnbondingRequests();
 
   const {
     history,
@@ -84,13 +92,26 @@ const PortfolioPage: React.FC = () => {
     hasMore,
     loadMore,
     error: historyError,
+    refetch: refetchHistory,
   } = useRecentHistory();
 
-  const { epoch, timeRemaining, loading: isEpochLoading, error: epochError, isAwaitingConfirmation } = useEpochStatus();
-  const { bondingEndsAt } = useInitialBondingPeriod();
-  const { chainTime, isLoading: isLoadingChainTime } = useChainTime();
+  const {
+    epoch, timeRemaining, loading: isEpochLoading, error: epochError,
+    isAwaitingConfirmation, refetch: refetchEpoch,
+  } = useEpochStatus();
+  const {
+    bondingEndsAt, isLoading: isLoadingBonding, error: bondingError, refetch: refetchBonding,
+  } = useInitialBondingPeriod();
+  const {
+    chainTime, isLoading: isLoadingChainTime, error: chainTimeError, refetch: refetchChainTime,
+  } = useChainTime();
 
   const now = chainTime ?? 0;
+  const unbondingUnavailable = Boolean(unbondingError || chainTimeError);
+  const claimUnavailable = unbondingUnavailable || Boolean(bondingError);
+  const loadingClock = isLoadingChainTime || (!now && !chainTimeError);
+  const loadingWithdrawals = isLoadingUnbonding || loadingClock;
+  const loadingClaim = loadingWithdrawals || isLoadingBonding;
   const isInitialBondingActive =
     Boolean(bondingEndsAt) && now > 0 && now < Number(bondingEndsAt);
 
@@ -165,8 +186,8 @@ const PortfolioPage: React.FC = () => {
       claimablePools.size === 0 ||
       hasActiveUnbonding ||
       isInitialBondingActive ||
-      isLoadingChainTime ||
-      isLoadingUnbonding;
+      loadingClaim ||
+      claimUnavailable;
 
     return {
       totalClaimablePayout: claimablePayoutFormatted,
@@ -182,29 +203,46 @@ const PortfolioPage: React.FC = () => {
     now,
     bondingEndsAt,
     isInitialBondingActive,
-    isLoadingChainTime,
-    isLoadingUnbonding,
+    loadingClaim,
+    claimUnavailable,
   ]);
 
-  // const [unstakePoolId, setUnstakePoolId] = useState<string | null>(null);
   const [showUnstakeAllDialog, setShowUnstakeAllDialog] = useState(false);
   const [showUnstakeStakeDialog, setShowUnstakeStakeDialog] = useState(false);
   const [showClaimAllDialog, setShowClaimAllDialog] = useState(false);
 
-  const activeStakedPools = useMemo(() => {
-    const sourcePools =
-      stakedPools.length > 0
-        ? stakedPools.map((pool) => ({
-            poolAddress: pool.poolAddress,
-            stakedAmount: pool.stakedAmount,
-          }))
-        : totalStakedPools.map((pool) => ({
-            poolAddress: pool.poolAddress,
-            stakedAmount: pool.amount,
-          }));
+  // Use the principal strings from the same snapshot as the total. Fetching
+  // /staker/pools separately can mix pool amounts from a different block.
+  const activeStakedPools = useMemo(
+    () => totalStakedPools
+      .filter((pool) => Number(pool.amount) > 0)
+      .map((pool) => ({ poolAddress: pool.poolAddress, stakedAmount: pool.amount })),
+    [totalStakedPools],
+  );
 
-    return sourcePools.filter((pool) => Number(pool.stakedAmount || 0) > 0);
-  }, [stakedPools, totalStakedPools]);
+  const availableSlots = Math.max(0, MAX_UNBONDING_REQUESTS - unbondingRequests.length);
+  const poolLimit = Math.min(MAX_MULTI_UNSTAKE_LIMIT, availableSlots);
+  const multipleBatches = activeStakedPools.length > poolLimit;
+  const withdrawalPools = useMemo(
+    () => activeStakedPools.slice(0, poolLimit),
+    [activeStakedPools, poolLimit],
+  );
+  const withdrawalLimit = multipleBatches
+    ? formatEther(withdrawalPools.reduce((sum, pool) => sum + parseEther(pool.stakedAmount), 0n))
+    : totalStaked;
+
+  const paidPools = useMemo(
+    () => poolRewards.filter((reward) => Number(reward.pendingReward) > 0),
+    [poolRewards],
+  );
+  const rewardPools = useMemo(
+    () => paidPools.slice(0, availableSlots),
+    [paidPools, availableSlots],
+  );
+  const multipleRewardBatches = paidPools.length > availableSlots;
+  const rewardLimit = multipleRewardBatches
+    ? formatEther(rewardPools.reduce((sum, pool) => sum + parseEther(pool.pendingReward), 0n))
+    : totalPendingRewards;
 
   const totalStakedSupportingText = useMemo(() => {
     if (
@@ -244,37 +282,44 @@ const PortfolioPage: React.FC = () => {
       ((legacyState.activities?.length ?? 0) > 0 ||
         Boolean(legacyState.repair && legacyState.repair.status !== "not_needed")),
   );
-  const hasDataServiceError = Boolean(
-    isConnected && (totalStakedError || rewardsError || unbondingError || historyError),
-  );
+  const [retryingBalances, setRetryingBalances] = useState(false);
+  const failedReads = [
+    { error: totalStakedError, retry: refetchTotal },
+    { error: rewardsError, retry: refetchRewards },
+    { error: unbondingError, retry: refetchUnbonding },
+    { error: chainTimeError, retry: refetchChainTime },
+    { error: bondingError, retry: refetchBonding },
+    { error: epochError, retry: refetchEpoch },
+  ].filter(({ error }) => Boolean(error));
+  const retryBalances = async () => {
+    if (retryingBalances) return;
+    setRetryingBalances(true);
+    try {
+      await Promise.allSettled(failedReads.map(({ retry }) => retry()));
+    } finally {
+      setRetryingBalances(false);
+    }
+  };
 
-  // const handleUnstake = useCallback((poolId: string) => {
-  //   setUnstakePoolId(poolId);
-  // }, []);
-
-  // const confirmUnstake = useCallback(async () => {
-  //   if (unstakePoolId) {
-  //     const stake = stakedPools.find((p) => p.poolAddress === unstakePoolId);
-  //     if (!stake) return;
-
-  //     try {
-  //       await unstake(unstakePoolId, stake.stakedAmount);
-  //       setUnstakePoolId(null);
-  //     } catch (err) {
-  //       console.error("Unstaking error:", err);
-  //     }
-  //   }
-  // }, [unstakePoolId, unstake, stakedPools]);
+  const hasDataServiceError = failedReads.length > 0 || Boolean(historyError);
+  const actionsBlocked =
+    hasDataServiceError || loadingClaim || isLoadingTotal || isLoadingRewards || isEpochLoading;
+  useEffect(() => {
+    // A read can fail after a confirmation was opened. Require fresh review.
+    setShowUnstakeAllDialog(false);
+    setShowUnstakeStakeDialog(false);
+  }, [address, actionsBlocked, availableSlots]);
+  useEffect(() => {
+    setShowClaimAllDialog(false);
+  }, [address, actionsBlocked]);
 
   const confirmUnstakeAll = useCallback(
-    async (amount?: string, isMax?: boolean) => {
-      const poolsWithRewards = poolRewards
-        .filter((reward) => Number(reward.pendingReward || 0) > 0)
-        .map((reward) => ({
-          poolAddress: reward.poolAddress,
-          stakedAmount: "0",
-          rewardAmount: reward.pendingReward,
-        }));
+    async (amount: string) => {
+      const poolsWithRewards = rewardPools.map((reward) => ({
+        poolAddress: reward.poolAddress,
+        stakedAmount: "0",
+        rewardAmount: reward.pendingReward,
+      }));
 
       try {
         await unstakeAll(poolsWithRewards, false, amount, "unstakeRewards");
@@ -284,12 +329,12 @@ const PortfolioPage: React.FC = () => {
         setShowUnstakeAllDialog(false);
       }
     },
-    [poolRewards, unstakeAll],
+    [rewardPools, unstakeAll],
   );
 
   const confirmUnstakeStake = useCallback(
     async (amount: string, isMax: boolean) => {
-      const poolsWithStake = activeStakedPools.map((pool) => {
+      const poolsWithStake = withdrawalPools.map((pool) => {
         const reward = poolRewards.find(
           (r) => r.poolAddress.toLowerCase() === pool.poolAddress.toLowerCase(),
         );
@@ -307,7 +352,7 @@ const PortfolioPage: React.FC = () => {
 
       try {
         const requestedStakeWei = parseEther(amount || "0");
-        const totalStakedWei = parseEther(String(totalStaked || "0"));
+        const totalStakedWei = parseEther(String(withdrawalLimit || "0"));
         const shouldUnstakeMax =
           isMax ||
           (requestedStakeWei > 0n && requestedStakeWei >= totalStakedWei);
@@ -339,7 +384,7 @@ const PortfolioPage: React.FC = () => {
         setShowUnstakeStakeDialog(false);
       }
     },
-    [activeStakedPools, poolRewards, totalStaked, unstakeAll],
+    [withdrawalPools, poolRewards, withdrawalLimit, unstakeAll],
   );
 
   const handleClaimAllReward = useCallback(async () => {
@@ -358,7 +403,7 @@ const PortfolioPage: React.FC = () => {
     }
   }, [claimablePoolAddresses, claim, isClaimLocked]);
 
-  if (!isConnected) {
+  if (!isConnected || !address) {
     return <PortfolioConnectPrompt />;
   }
 
@@ -383,25 +428,42 @@ const PortfolioPage: React.FC = () => {
           </div>
         )}
         {hasDataServiceError && (
-          <div role="status" className="mb-6 rounded-2xl border border-warning/30 bg-warning/[.06] p-4 text-sm text-warning">
-            Some portfolio reads are unavailable. Balances are hidden until the API and contract reads succeed; your funds have not changed. Refresh to retry.
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warning/30 bg-warning/[.06] p-4 text-sm text-warning">
+            <p role="status">
+              {failedReads.length > 0
+                ? "Some portfolio data is unavailable. Staking actions are paused until the missing data loads."
+                : "Staking actions are paused. Retry recent activity below to continue."}
+            </p>
+            {failedReads.length > 0 && (
+              <Button variant="outline" disabled={retryingBalances} onClick={retryBalances}>
+                {retryingBalances ? "Retrying…" : "Retry balances"}
+              </Button>
+            )}
           </div>
         )}
-        {!hasDataServiceError && <PortfolioStats
+        <PortfolioStats
           isLoadingTotal={isLoadingTotal}
-          totalStaked={totalStaked}
-          totalStakedSupportingText={totalStakedSupportingText}
+          totalStaked={totalStakedError ? null : totalStaked}
+          totalStakedSupportingText={
+            bondingError || chainTimeError || loadingClock || isLoadingBonding
+              ? undefined
+              : totalStakedSupportingText
+          }
           isLoadingRewards={isLoadingRewards}
-          totalPendingRewards={totalPendingRewards}
-          totalClaimedAmount={totalClaimedAmount}
-          totalClaimable={claimableUnstakedBdag}
-          weeklyEarnings={weeklyEarnings}
-          awaitingUnbondingAmount={awaitingUnbondingAmount}
-          isLoadingUnbonding={isLoadingUnbonding || isLoadingChainTime}
+          totalPendingRewards={rewardsError ? null : totalPendingRewards}
+          totalClaimedAmount={totalStakedError ? null : totalClaimedAmount}
+          totalClaimable={claimUnavailable ? null : claimableUnstakedBdag}
+          weeklyEarnings={totalStakedError ? null : weeklyEarnings}
+          awaitingUnbondingAmount={unbondingUnavailable ? null : awaitingUnbondingAmount}
+          isLoadingUnbonding={loadingWithdrawals}
+          isLoadingClaim={loadingClaim}
           claimTooltip={claimableTooltip}
           claimSupportingText={claimSupportingText}
-          isTakingLonger={isTotalTakingLonger || isRewardsTakingLonger}
-        />}
+          isTakingLonger={
+            (isTotalTakingLonger && !totalStakedError) ||
+            (isRewardsTakingLonger && !rewardsError)
+          }
+        />
         <RewardDistributionCard
           timeRemaining={timeRemaining}
           epoch={epoch}
@@ -409,7 +471,7 @@ const PortfolioPage: React.FC = () => {
           isAwaitingEpoch={isAwaitingConfirmation}
           totalStaked={totalStaked}
           totalPendingRewards={totalPendingRewards}
-          isActionPending={isActionPending || hasDataServiceError}
+          isActionPending={isActionPending || actionsBlocked}
           isConfirmingTx={isConfirming}
           pendingAction={pendingAction}
           isLoading={
@@ -419,6 +481,7 @@ const PortfolioPage: React.FC = () => {
             isEpochLoading
           }
           isClaimLocked={isClaimLocked}
+          unbondingFull={availableSlots === 0 && !unbondingError}
           latestReleaseTime={latestReleaseTime}
           hasPendingUnbonding={hasPendingUnbonding}
           claimableAmount={totalClaimablePayout}
@@ -432,22 +495,10 @@ const PortfolioPage: React.FC = () => {
           onStake={() => navigate("/stake")}
         />
 
-        {/* <StakedPoolsList
-          stakedPools={stakedPools}
-          poolRewards={poolRewards}
-          isLoadingPools={isLoadingPools}
-          onStakeMore={handleStakeMore}
-          onUnstake={handleUnstake}
-        /> */}
-
-        {/* <UnbondingRequestsList
-          unbondingRequests={unbondingRequests}
-          stakedPools={stakedPools}
-          isLoading={isLoadingUnbonding}
-        /> */}
-
         <RecentActivityTable
           history={history}
+          error={historyError}
+          onRetry={refetchHistory}
           isLoadingHistory={isLoadingHistory}
           isInitialLoading={isHistoryInitialLoading}
           hasMore={hasMore}
@@ -455,45 +506,47 @@ const PortfolioPage: React.FC = () => {
         />
       </div>
 
-      {/* <UnstakeConfirmationDialog
-        isOpen={!!unstakePoolId}
-        onClose={() => setUnstakePoolId(null)}
-        onConfirm={confirmUnstake}
-        title="Confirm Unstake"
-        description="This will start an unbonding period. You won't earn rewards during this time and your tokens will be locked."
-      /> */}
+      {showUnstakeAllDialog && !actionsBlocked && availableSlots > 0 && (
+        <UnstakeConfirmationDialog
+          isOpen
+          onClose={() => setShowUnstakeAllDialog(false)}
+          onConfirm={confirmUnstakeAll}
+          title="Confirm Reward Unstake"
+          description={multipleRewardBatches
+            ? `You can unstake rewards from ${availableSlots} more ${availableSlots === 1 ? "pool" : "pools"}. Max covers this batch only. Confirm one transaction per pool, then claim when eligible to free up space.`
+            : "This will move your earned rewards into unbonding. You may need to confirm one transaction per reward pool."}
+          maxAvailable={rewardLimit || 0}
+          isPending={isActionPending}
+          isConfirming={isConfirming && pendingAction === "unstakeRewards"}
+        />
+      )}
 
-      <UnstakeConfirmationDialog
-        isOpen={showUnstakeAllDialog}
-        onClose={() => setShowUnstakeAllDialog(false)}
-        onConfirm={confirmUnstakeAll}
-        title="Confirm Reward Unstake"
-        description="This will move your earned rewards into unbonding. You may need to confirm one transaction per reward pool."
-        maxAvailable={totalPendingRewards || 0}
-        isPending={isActionPending}
-        isConfirming={isConfirming && pendingAction === "unstakeRewards"}
-      />
+      {showUnstakeStakeDialog && !actionsBlocked && availableSlots > 0 && (
+        <UnstakeConfirmationDialog
+          isOpen
+          onClose={() => setShowUnstakeStakeDialog(false)}
+          onConfirm={confirmUnstakeStake}
+          title="Confirm Stake Unstake"
+          description={multipleBatches
+            ? `This request covers up to ${poolLimit} ${poolLimit === 1 ? "pool" : "pools"}. Max covers this batch only. Pending rewards are included first. Claim when eligible to free up space.`
+            : "This will move your staked BDAG into unbonding. Pending rewards in those pools are included first by the staking contract, so the unbonding amount may be higher than the stake amount entered."}
+          maxAvailable={withdrawalLimit || 0}
+          isPending={isActionPending}
+          isConfirming={isConfirming && pendingAction === "unstakeStake"}
+        />
+      )}
 
-      <UnstakeConfirmationDialog
-        isOpen={showUnstakeStakeDialog}
-        onClose={() => setShowUnstakeStakeDialog(false)}
-        onConfirm={confirmUnstakeStake}
-        title="Confirm Stake Unstake"
-        description="This will move your staked BDAG into unbonding. Pending rewards in those pools are included first by the staking contract, so the unbonding amount may be higher than the stake amount entered."
-        maxAvailable={totalStaked || 0}
-        isPending={isActionPending}
-        isConfirming={isConfirming && pendingAction === "unstakeStake"}
-      />
-
-      <ClaimRewardsDialog
-        isOpen={showClaimAllDialog}
-        onClose={() => setShowClaimAllDialog(false)}
-        onConfirm={handleClaimAllReward}
-        totalClaimable={totalClaimablePayout}
-        isDisabled={isClaimLocked}
-        isPending={isActionPending}
-        isConfirming={isConfirming && pendingAction === "claim"}
-      />
+      {showClaimAllDialog && !actionsBlocked && (
+        <ClaimRewardsDialog
+          isOpen
+          onClose={() => setShowClaimAllDialog(false)}
+          onConfirm={handleClaimAllReward}
+          totalClaimable={totalClaimablePayout}
+          isDisabled={isClaimLocked}
+          isPending={isActionPending}
+          isConfirming={isConfirming && pendingAction === "claim"}
+        />
+      )}
 
     </div>
   );

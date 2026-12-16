@@ -30,7 +30,6 @@ import { cn, formatNumber, truncatedHash } from "@/lib/utils";
 import { CopyButton } from "./copy-button";
 import { ConfirmingOverlay } from "./confirming-overlay";
 import { TransactionStatusNotice } from "./transaction-status-notice";
-import { useTotalStaked } from "@/hooks/use-total-staked";
 import useSWR from "swr";
 import useNetworkRequest from "@/hooks/use-api";
 import { apiEndpoint } from "@/config/apiEndpoints";
@@ -80,7 +79,6 @@ export const StakeModal: React.FC<StakeModalProps> = ({
     applyNonceRepair,
     isRepairing,
   } = useStakingContract();
-  const { refetch: refetchTotalStaked } = useTotalStaked();
   const [amount, setAmount] = useState("");
   const { address, chainId, isConnected, balanceData } = useWallet();
   const indexing = useStakingIndexStatus();
@@ -188,12 +186,11 @@ export const StakeModal: React.FC<StakeModalProps> = ({
   const handleStake = useCallback(async () => {
     if (!canStake || !targetPool) return;
     try {
-      const recipt = await contractStake(targetPool, amount);
-      if (recipt?.status === "success") refetchTotalStaked();
+      await contractStake(targetPool, amount);
     } catch (err) {
       console.error("Staking error:", err);
     }
-  }, [canStake, targetPool, contractStake, amount, refetchTotalStaked]);
+  }, [canStake, targetPool, contractStake, amount]);
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
@@ -213,7 +210,8 @@ export const StakeModal: React.FC<StakeModalProps> = ({
               <span className="text-foreground font-medium">
                 {formatNumber(numAmount, 2)} BDAG
               </span>{" "}
-              in the pool.
+              in the pool. Recent Activity updates after network confirmations.
+              You don’t need to submit this stake again.
             </p>
 
             <div className="w-full bg-secondary/30 rounded-lg p-4 mb-8 text-left border border-border/50">
