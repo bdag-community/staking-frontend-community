@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { formatEther, parseEther } from "viem";
+import { formatEther, isAddress, parseEther, zeroAddress } from "viem";
 import {
   AlertCircle,
   Info,
@@ -31,7 +31,12 @@ import { CopyButton } from "./copy-button";
 import { ConfirmingOverlay } from "./confirming-overlay";
 import { TransactionStatusNotice } from "./transaction-status-notice";
 import { useTotalStaked } from "@/hooks/use-total-staked";
-import { useLowestPool } from "@/hooks/use-lowest-pool";
+import useSWR from "swr";
+import useNetworkRequest from "@/hooks/use-api";
+import { apiEndpoint } from "@/config/apiEndpoints";
+import { resilientSWRConfig, swrFetcher } from "@/utils/swr-helpers";
+import type { PoolAPY } from "@/utils/interface";
+import { useStakingIndexStatus } from "@/hooks/use-staking-index-status";
 import { useStakingPeriods } from "@/hooks/use-staking-periods";
 import { useContractVersion } from "@/hooks/use-contract-version";
 import { ENV } from "@/config/env";
@@ -40,6 +45,14 @@ import { blockdagTestnet } from "@/config/reown";
 import { getStakingActionBlockReason } from "@/lib/staking-boundaries";
 import { StakeBoundaryStatus } from "@/components/ui/stake-boundary-status";
 import { useWalletNetworkValidation } from "@/hooks/use-wallet-network-validation";
+
+interface ReviewPool {
+  address: string;
+  name?: string;
+  status: string;
+  terms: { openForDelegation: boolean } | null;
+  figures: { apy: PoolAPY | null };
+}
 
 interface StakeModalProps {
   pool?: string | null;
@@ -70,11 +83,28 @@ export const StakeModal: React.FC<StakeModalProps> = ({
   const { refetch: refetchTotalStaked } = useTotalStaked();
   const [amount, setAmount] = useState("");
   const { address, chainId, isConnected, balanceData } = useWallet();
-  const { lowestPoolApy, lowestPool } = useLowestPool();
+  const indexing = useStakingIndexStatus();
+  const requestApi = useNetworkRequest();
   const { formatted: stakingPeriodLabels } = useStakingPeriods();
   const { minStake, minStakeRaw, version } = useContractVersion();
   const networkValidation = useWalletNetworkValidation();
-  const targetPool = pool || lowestPool?.poolAddress;
+
+  // A link is only a selection. Verify the exact pool even when it is not on
+  // the first directory page, and use that one address for MAX and submission.
+  const requested = isOpen && indexing.ready && pool && isAddress(pool, { strict: false }) && pool !== zeroAddress
+    ? pool.toLowerCase()
+    : null;
+  const { data, error: poolError, isLoading: loadingPool } = useSWR<ReviewPool>(
+    requested ? apiEndpoint.poolFigures(requested) : null,
+    (url) => swrFetcher(requestApi, url),
+    { ...resilientSWRConfig, refreshInterval: 30_000 },
+  );
+  const selected = requested && !poolError && data?.address?.toLowerCase() === requested
+    && data.status === "active" && data.terms?.openForDelegation !== false
+    ? data
+    : undefined;
+  const targetPool = selected?.address;
+  const reportedApy = selected?.figures?.apy?.yearlyApy;
   const maxQuote = useQuery({
     queryKey: ["stake-max", chainId, address, targetPool, minStakeRaw.toString()],
     enabled: isOpen && isConnected && Boolean(address && targetPool) &&
@@ -122,6 +152,7 @@ export const StakeModal: React.FC<StakeModalProps> = ({
   const canStake = useMemo(
     () =>
       isConnected &&
+      Boolean(targetPool) &&
       !isInvalidAmount &&
       !isInsufficientBalance &&
       !getStakingActionBlockReason({
@@ -135,7 +166,7 @@ export const StakeModal: React.FC<StakeModalProps> = ({
         isGenesisChecking: networkValidation.isGenesisChecking,
       }) &&
       !isContractStaking,
-    [isConnected, isInvalidAmount, isInsufficientBalance, chainId, version, isContractStaking, networkValidation.genesisHash, networkValidation.expectedGenesisHash, networkValidation.isGenesisChecking],
+    [isConnected, targetPool, isInvalidAmount, isInsufficientBalance, chainId, version, isContractStaking, networkValidation.genesisHash, networkValidation.expectedGenesisHash, networkValidation.isGenesisChecking],
   );
 
   const stakeBlockReason = getStakingActionBlockReason({
@@ -182,7 +213,7 @@ export const StakeModal: React.FC<StakeModalProps> = ({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent className="glass-card border-primary/20 max-w-md p-0 gap-0 overflow-hidden">
+      <DialogContent className="glass-card border-primary/20 max-w-md max-h-[92dvh] p-0 gap-0 overflow-y-auto">
         <DialogDescription className="sr-only">Review the amount, pool terms and waiting periods before confirming.</DialogDescription>
         <ConfirmingOverlay active={isConfirming} contained />
         {isSuccess ? (
@@ -236,18 +267,20 @@ export const StakeModal: React.FC<StakeModalProps> = ({
         ) : (
           <>
             <DialogHeader className="p-6 pb-4 border-b border-border/50">
-              <div className="flex items-center justify-between">
-                <DialogTitle className="font-display text-xl">
-                  Stake
-                  {/* on {pool.name} */}
-                </DialogTitle>
-                {/* <button
-              onClick={onClose}
-              className="text-muted-foreground hover:text-foreground transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button> */}
-              </div>
+              <DialogTitle className="font-display text-xl break-words pr-6">
+                {selected?.name ? `Stake with ${selected.name}` : "Review stake"}
+              </DialogTitle>
+              {targetPool ? (
+                <div className="text-left">
+                  <p className="data-label">Mining pool</p>
+                  <p className="break-all font-mono text-xs">{targetPool}</p>
+                </div>
+              ) : (
+                <p role="status" className="text-sm text-warning">
+                  {indexing.message || (loadingPool ? "Checking the selected pool…" :
+                    "This pool could not be verified as active. Close this window and choose an active pool.")}
+                </p>
+              )}
             </DialogHeader>
 
             <div className="p-6 space-y-6">
@@ -278,7 +311,7 @@ export const StakeModal: React.FC<StakeModalProps> = ({
                   <button
                     type="button"
                     onClick={handleMaxClick}
-                    disabled={Boolean(stakeBlockReason) || maxQuote.isFetching ||
+                    disabled={!targetPool || Boolean(stakeBlockReason) || maxQuote.isFetching ||
                       (!maxQuote.isError && (maxStakeRaw === undefined || maxStakeRaw < minStakeRaw))}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-primary hover:text-primary/80 transition-colors disabled:opacity-50"
                   >
@@ -316,10 +349,10 @@ export const StakeModal: React.FC<StakeModalProps> = ({
                     <span className="text-sm text-muted-foreground">
                       Estimated APY
                     </span>
-                    <InfoTooltip content="Dynamic APY based on total network stake. More stakers = lower APY." />
+                    <InfoTooltip content="Based on this pool’s recent rewards and staked assets. This estimate can change." />
                   </div>
                   <span className="text-sm font-medium text-success">
-                    ~{formatNumber(lowestPoolApy)}%
+                    {Number.isFinite(reportedApy) ? `~${formatNumber(reportedApy, 2)}%` : "Unavailable"}
                   </span>
                 </div>
 
@@ -393,10 +426,10 @@ export const StakeModal: React.FC<StakeModalProps> = ({
                 <Clock className="w-5 h-5 text-warning flex-shrink-0 mt-0.5" />
                 <div>
                   <p className="text-sm font-medium text-warning">
-                    {stakingPeriodLabels.unbondingTitle} Unbonding Period
+                    {stakingPeriodLabels.initialBondingTitle} initial bonding
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Unstaking requires a{" "}
+                    A new stake starts a fresh bonding period. Unstaking requires a{" "}
                     {stakingPeriodLabels.unbondingHyphenated} unbonding period.
                     Your BDAG will be locked during this time.
                   </p>
@@ -408,7 +441,7 @@ export const StakeModal: React.FC<StakeModalProps> = ({
                 <Info className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
                 <p className="text-xs text-muted-foreground">
                   Your BDAG stays in a non-custodial smart contract vault.
-                  Rewards come only from block emissions. There are no fees or burn rewards.
+                  Rewards come from block emissions. Your wallet will show the network fee before you sign.
                 </p>
               </div>
 
